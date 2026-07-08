@@ -9,6 +9,12 @@
         "magento/module-graph-ql": "^100.4",
         "php": "~8.2.0||~8.3.0||~8.4.0||~8.5.0"
     },
+    "repositories": [
+        {
+            "type": "composer",
+            "url": "https://mirror.mage-os.org"
+        }
+    ],
     "authors": [
         {
             "name": "Samuele Martini",
@@ -29,5 +35,8 @@
         "psr-4": {
             "MageOS\\RMA\\": ""
         }
+    },
+    "config": {
+        "allow-plugins": false
     }
 }
