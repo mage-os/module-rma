@@ -67,6 +67,10 @@ class Collection extends RmaCollection implements SearchResultInterface
             ['rma_resolution' => $this->getTable('rma_resolution_type')],
             'main_table.resolution_type_id = rma_resolution.entity_id',
             ['resolution_label' => 'rma_resolution.label']
+        )->joinLeft(
+            ['sales_order' => $this->getTable('sales_order')],
+            'main_table.order_id = sales_order.entity_id',
+            ['order_increment_id' => 'sales_order.increment_id']
         );
 
         return $this;
@@ -81,6 +85,12 @@ class Collection extends RmaCollection implements SearchResultInterface
     {
         $mappedFields = [
             'entity_id' => 'main_table.entity_id',
+            'increment_id' => 'main_table.increment_id',
+            'order_id' => 'main_table.order_id',
+            'order_increment_id' => 'sales_order.increment_id',
+            'customer_id' => 'main_table.customer_id',
+            'customer_email' => 'main_table.customer_email',
+            'customer_name' => 'main_table.customer_name',
             'status_id' => 'main_table.status_id',
             'reason_id' => 'main_table.reason_id',
             'resolution_type_id' => 'main_table.resolution_type_id',
