@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.6.2] - 2026-12-03
+
+### Fixed
+- Admin RMA grid showing the order entity ID instead of the order number: the "Order ID" column is replaced by "Order #" (`order_increment_id`, joined from `sales_order`), with a text filter and sorting. Admin users with a saved grid view see the new column at the end of the grid until they move it by @gianporta in #73
+- Item condition label not translated in the Requested Items table of the admin RMA view by @gianporta in #73
+
 ## [2.6.1] - 2026-11-17
 
 ### Security

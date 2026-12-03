@@ -87,7 +87,7 @@ class OrderItems extends Template
 
         try {
             $condition = $this->itemConditionRepository->get($conditionId);
-            return (string)$condition->getLabel();
+            return (string)__((string)$condition->getLabel());
         } catch (NoSuchEntityException $e) {
             return (string)__('Unknown');
         }

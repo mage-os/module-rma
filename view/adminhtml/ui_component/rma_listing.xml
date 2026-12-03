@@ -86,10 +86,10 @@
                 <label translate="true">Customer Email</label>
             </settings>
         </column>
-        <column name="order_id">
+        <column name="order_increment_id">
             <settings>
-                <filter>textRange</filter>
-                <label translate="true">Order ID</label>
+                <filter>text</filter>
+                <label translate="true">Order #</label>
             </settings>
         </column>
         <column name="status_id" component="Magento_Ui/js/grid/columns/select">
