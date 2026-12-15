@@ -57,6 +57,8 @@ Module settings are located at **Stores > Configuration > Sales > RMA - Return M
 | Maximum File Size (MB) | Numeric | `10` | Maximum allowed file size in megabytes per single file |
 | Maximum Files Per Upload | Numeric | `5` | Maximum number of files allowed per RMA creation or comment |
 
+Files are uploaded to `var/rma/tmp` and moved to the request when it (or the comment) is saved. Uploads of forms that were never submitted are deleted after a day by the `mageos_rma_clean_tmp_attachments` cron job.
+
 ## Admin Area
 
 ### Menu

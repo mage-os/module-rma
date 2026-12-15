@@ -29,6 +29,8 @@ class AttachmentService
     const BYTES_PER_KB = 1024;
     const BYTES_PER_MB = 1024 * 1024;
     private const TMP_FILE_PATTERN = '/^[a-f0-9]{32}\.[a-z0-9]+$/D';
+    /** Seconds an upload may wait in the temporary folder for its request or comment to be saved. */
+    const TMP_FILE_LIFETIME = 86400;
 
     protected WriteInterface $varDirectory;
 
@@ -155,7 +157,68 @@ class AttachmentService
             $saved[] = $attachment;
         }
 
+        // Files past the limit are never attached, and nothing else would ever claim them.
+        foreach (array_slice($tmpFiles, $maxFiles) as $tmpFile) {
+            $this->deleteTmpFile((string)($tmpFile['file'] ?? ''));
+        }
+
         return $saved;
+    }
+
+    /**
+     * Delete the uploads left in the temporary folder: files of forms that were never submitted.
+     *
+     * @param int $lifetime seconds since the upload; younger files may still be attached
+     * @return int number of files deleted
+     */
+    public function cleanTmp(int $lifetime = self::TMP_FILE_LIFETIME): int
+    {
+        if (!$this->varDirectory->isExist(self::BASE_TMP_PATH)) {
+            return 0;
+        }
+
+        $deleted = 0;
+        $olderThan = time() - $lifetime;
+        foreach ($this->varDirectory->read(self::BASE_TMP_PATH) as $path) {
+            if (!preg_match(self::TMP_FILE_PATTERN, basename($path)) || !$this->varDirectory->isFile($path)) {
+                continue;
+            }
+
+            try {
+                if ((int)($this->varDirectory->stat($path)['mtime'] ?? time()) < $olderThan) {
+                    $this->varDirectory->delete($path);
+                    $deleted++;
+                }
+            } catch (FileSystemException) {
+                // Attached or deleted by another request in the meantime.
+                continue;
+            }
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Delete one upload from the temporary folder, by its token name only.
+     *
+     * @param string $fileName
+     * @return void
+     */
+    protected function deleteTmpFile(string $fileName): void
+    {
+        if (!preg_match(self::TMP_FILE_PATTERN, $fileName)) {
+            return;
+        }
+
+        $path = self::BASE_TMP_PATH . '/' . $fileName;
+        try {
+            if ($this->varDirectory->isExist($path)) {
+                $this->varDirectory->delete($path);
+            }
+        } catch (FileSystemException) {
+            // Left for cleanTmp().
+            return;
+        }
     }
 
     /**
