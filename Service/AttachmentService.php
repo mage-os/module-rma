@@ -158,8 +158,12 @@ class AttachmentService
         }
 
         // Files past the limit are never attached, and nothing else would ever claim them.
+        // The entries come from the request: anything that is not a file name is skipped, never cast.
         foreach (array_slice($tmpFiles, $maxFiles) as $tmpFile) {
-            $this->deleteTmpFile((string)($tmpFile['file'] ?? ''));
+            $fileName = is_array($tmpFile) ? ($tmpFile['file'] ?? null) : null;
+            if (is_string($fileName)) {
+                $this->deleteTmpFile($fileName);
+            }
         }
 
         return $saved;
@@ -179,7 +183,11 @@ class AttachmentService
 
         $deleted = 0;
         $olderThan = time() - $lifetime;
-        foreach ($this->varDirectory->read(self::BASE_TMP_PATH) as $path) {
+        // search(), not read(): read() validates every entry of the folder, and Magento's deny list
+        // throws on a ".htaccess" there before the names can be filtered. The pattern only narrows
+        // the listing; the token and file checks below still decide.
+        $candidates = $this->varDirectory->search(str_repeat('[a-f0-9]', 32) . '.*', self::BASE_TMP_PATH);
+        foreach ($candidates as $path) {
             if (!preg_match(self::TMP_FILE_PATTERN, basename($path)) || !$this->varDirectory->isFile($path)) {
                 continue;
             }
@@ -212,7 +220,8 @@ class AttachmentService
 
         $path = self::BASE_TMP_PATH . '/' . $fileName;
         try {
-            if ($this->varDirectory->isExist($path)) {
+            // isFile(), not isExist(): delete() on a folder removes everything inside it.
+            if ($this->varDirectory->isFile($path)) {
                 $this->varDirectory->delete($path);
             }
         } catch (FileSystemException) {
