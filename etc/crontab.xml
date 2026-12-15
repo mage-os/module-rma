@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:module:Magento_Cron:etc/crontab.xsd">
+    <group id="default">
+        <job name="mageos_rma_clean_tmp_attachments" instance="MageOS\RMA\Cron\CleanTmpAttachments" method="execute">
+            <schedule>17 3 * * *</schedule>
+        </job>
+    </group>
+</config>

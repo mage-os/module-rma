@@ -21,6 +21,7 @@ use Magento\MediaStorage\Model\File\UploaderFactory;
 use MageOS\RMA\Model\Config\Source\AllowedExtensions;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Framework\Exception\ValidatorException;
 
 class AttachmentService
 {
@@ -29,6 +30,8 @@ class AttachmentService
     const BYTES_PER_KB = 1024;
     const BYTES_PER_MB = 1024 * 1024;
     private const TMP_FILE_PATTERN = '/^[a-f0-9]{32}\.[a-z0-9]+$/D';
+    /** Seconds an upload may wait in the temporary folder for its request or comment to be saved. */
+    const TMP_FILE_LIFETIME = 86400;
 
     protected WriteInterface $varDirectory;
 
@@ -155,7 +158,87 @@ class AttachmentService
             $saved[] = $attachment;
         }
 
+        // Files past the limit are never attached, and nothing else would ever claim them.
+        // The entries come from the request: anything that is not a file name is skipped, never cast.
+        foreach (array_slice($tmpFiles, $maxFiles) as $tmpFile) {
+            $fileName = is_array($tmpFile) ? ($tmpFile['file'] ?? null) : null;
+            if (is_string($fileName)) {
+                $this->deleteTmpFile($fileName);
+            }
+        }
+
         return $saved;
+    }
+
+    /**
+     * Delete the uploads left in the temporary folder: files of forms that were never submitted.
+     *
+     * @param int $lifetime seconds since the upload; younger files may still be attached
+     * @return int number of files deleted
+     */
+    public function cleanTmp(int $lifetime = self::TMP_FILE_LIFETIME): int
+    {
+        if (!$this->varDirectory->isExist(self::BASE_TMP_PATH)) {
+            return 0;
+        }
+
+        $deleted = 0;
+        $olderThan = time() - $lifetime;
+        // The driver lists the folder, not the directory: read() and search() validate every path they
+        // return, and Magento's deny list throws on a name with "htaccess" in it before the names can
+        // be filtered, which would stop the whole run. The pattern only narrows the listing; each
+        // candidate is checked by name and then goes through the validating directory calls alone.
+        $candidates = $this->varDirectory->getDriver()->search(
+            str_repeat('[a-f0-9]', 32) . '.*',
+            $this->varDirectory->getAbsolutePath(self::BASE_TMP_PATH)
+        );
+        foreach ($candidates as $candidate) {
+            $fileName = basename((string)$candidate);
+            if (!preg_match(self::TMP_FILE_PATTERN, $fileName)) {
+                continue;
+            }
+
+            $path = self::BASE_TMP_PATH . '/' . $fileName;
+            try {
+                if ($this->varDirectory->isFile($path)
+                    && (int)($this->varDirectory->stat($path)['mtime'] ?? time()) < $olderThan
+                ) {
+                    $this->varDirectory->delete($path);
+                    $deleted++;
+                }
+            } catch (FileSystemException|ValidatorException) {
+                // Attached or deleted by another request in the meantime, or a name Magento refuses.
+                continue;
+            }
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Delete one upload from the temporary folder, by its token name only.
+     *
+     * @param string $fileName
+     * @return void
+     */
+    protected function deleteTmpFile(string $fileName): void
+    {
+        if (!preg_match(self::TMP_FILE_PATTERN, $fileName)) {
+            return;
+        }
+
+        $path = self::BASE_TMP_PATH . '/' . $fileName;
+        try {
+            // isFile(), not isExist(): delete() on a folder removes everything inside it.
+            if ($this->varDirectory->isFile($path)) {
+                $this->varDirectory->delete($path);
+            }
+        } catch (FileSystemException|ValidatorException) {
+            // A file left behind is for cleanTmp(). A token-shaped name that Magento's path validator
+            // refuses (one ending in ".htaccess") was never an upload. Neither may fail the save that
+            // has just attached the first files.
+            return;
+        }
     }
 
     /**

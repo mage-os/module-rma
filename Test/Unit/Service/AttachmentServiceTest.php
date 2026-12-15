@@ -10,10 +10,12 @@ use MageOS\RMA\Api\Data\AttachmentInterfaceFactory;
 use MageOS\RMA\Helper\ModuleConfig;
 use MageOS\RMA\Model\ResourceModel\Attachment\CollectionFactory as AttachmentCollectionFactory;
 use MageOS\RMA\Service\AttachmentService;
+use Magento\Framework\Exception\FileSystemException;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\File\Mime;
 use Magento\Framework\Filesystem;
 use Magento\Framework\Filesystem\Directory\WriteInterface;
+use Magento\Framework\Filesystem\DriverInterface;
 use Magento\Framework\Serialize\Serializer\Json as JsonSerializer;
 use Magento\MediaStorage\Model\File\UploaderFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -192,5 +194,119 @@ class AttachmentServiceTest extends TestCase
         $this->attachmentRepository->expects($this->never())->method('save');
 
         $this->assertSame([], $this->service->moveFromTmpAndSave(7, [['file' => $token, 'name' => 'x.pdf']]));
+    }
+
+    // -------------------------------------------------------------------------
+    // temporary folder — nothing is left behind
+    // -------------------------------------------------------------------------
+
+    public function testMoveFromTmpAndSaveDeletesTheFilesPastTheLimit(): void
+    {
+        $tokens = array_map(fn (int $i) => str_repeat((string)$i, 32) . '.pdf', range(1, 7));
+        $inTmp = array_fill_keys(array_map(fn (string $t) => AttachmentService::BASE_TMP_PATH . '/' . $t, $tokens), true);
+        $this->varDirectory->method('isExist')->willReturnCallback(fn (string $path) => isset($inTmp[$path]));
+        $this->varDirectory->method('isFile')->willReturnCallback(fn (string $path) => isset($inTmp[$path]));
+        $this->varDirectory->expects($this->exactly(5))->method('renameFile');
+        $deleted = [];
+        $this->varDirectory->method('delete')->willReturnCallback(function (string $path) use (&$deleted) {
+            $deleted[] = $path;
+
+            return true;
+        });
+
+        $saved = $this->service->moveFromTmpAndSave(7, array_map(fn (string $t) => ['file' => $t, 'name' => 'x.pdf'], $tokens));
+
+        $this->assertCount(5, $saved);
+        $this->assertSame(
+            [AttachmentService::BASE_TMP_PATH . '/' . $tokens[5], AttachmentService::BASE_TMP_PATH . '/' . $tokens[6]],
+            $deleted
+        );
+    }
+
+    public function testMoveFromTmpAndSaveNeverDeletesByANameThatIsNotAToken(): void
+    {
+        $files = array_map(fn (int $i) => ['file' => str_repeat((string)$i, 32) . '.pdf', 'name' => 'x.pdf'], range(1, 5));
+        $files[] = ['file' => '../attachments/1/' . str_repeat('a', 32) . '.pdf', 'name' => 'x.pdf'];
+        $files[] = ['file' => 'victim-invoice.pdf', 'name' => 'x.pdf'];
+        $this->varDirectory->method('isExist')->willReturn(false);
+        $this->varDirectory->method('isFile')->willReturn(true);
+        $this->varDirectory->expects($this->never())->method('delete');
+
+        $this->service->moveFromTmpAndSave(7, $files);
+    }
+
+    public function testMoveFromTmpAndSaveSkipsMalformedEntriesPastTheLimit(): void
+    {
+        $tokens = array_map(fn (int $i) => str_repeat((string)$i, 32) . '.pdf', range(1, 5));
+        $inTmp = array_fill_keys(array_map(fn (string $t) => AttachmentService::BASE_TMP_PATH . '/' . $t, $tokens), true);
+        $files = array_map(fn (string $t) => ['file' => $t, 'name' => 'x.pdf'], $tokens);
+        $files[] = ['file' => [], 'name' => 'x.pdf'];
+        $files[] = ['file' => null];
+        $files[] = ['name' => 'x.pdf'];
+        $files[] = 'not-an-entry';
+        $this->varDirectory->method('isExist')->willReturnCallback(fn (string $path) => isset($inTmp[$path]));
+        $this->varDirectory->method('isFile')->willReturn(true);
+        $this->varDirectory->expects($this->never())->method('delete');
+
+        // Magento turns a warning into an exception; after the files have moved that rolls the
+        // request back and leaves them without database rows.
+        set_error_handler(static function (int $severity, string $message, string $file, int $line): never {
+            throw new \ErrorException($message, 0, $severity, $file, $line);
+        }, E_WARNING);
+        try {
+            $saved = $this->service->moveFromTmpAndSave(7, $files);
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertCount(5, $saved);
+    }
+
+    public function testMoveFromTmpAndSaveNeverDeletesAFolderPastTheLimit(): void
+    {
+        $files = array_map(fn (int $i) => ['file' => str_repeat((string)$i, 32) . '.pdf', 'name' => 'x.pdf'], range(1, 5));
+        $files[] = ['file' => str_repeat('f', 32) . '.dir', 'name' => 'x.pdf'];
+        // A folder exists, but it is not a file.
+        $this->varDirectory->method('isExist')->willReturn(true);
+        $this->varDirectory->method('isFile')->willReturn(false);
+        $this->varDirectory->expects($this->never())->method('delete');
+
+        $this->service->moveFromTmpAndSave(7, $files);
+    }
+
+    public function testCleanTmpDeletesOnlyTheUploadsThatWaitedLongerThanTheLifetime(): void
+    {
+        $old = AttachmentService::BASE_TMP_PATH . '/' . str_repeat('a', 32) . '.pdf';
+        $fresh = AttachmentService::BASE_TMP_PATH . '/' . str_repeat('b', 32) . '.pdf';
+        $gone = AttachmentService::BASE_TMP_PATH . '/' . str_repeat('c', 32) . '.pdf';
+        // Matches the listing pattern, not the token: an old file that must stay.
+        $foreign = AttachmentService::BASE_TMP_PATH . '/' . str_repeat('d', 32) . '.pdf.bak';
+        $root = '/var/www/var/';
+        $driver = $this->createMock(DriverInterface::class);
+        $driver->method('search')
+            ->with(str_repeat('[a-f0-9]', 32) . '.*', $root . AttachmentService::BASE_TMP_PATH)
+            ->willReturn([$root . $old, $root . $fresh, $root . $gone, $root . $foreign]);
+        $this->varDirectory->method('isExist')->willReturn(true);
+        $this->varDirectory->expects($this->never())->method('read');
+        $this->varDirectory->expects($this->never())->method('search');
+        $this->varDirectory->method('getDriver')->willReturn($driver);
+        $this->varDirectory->method('getAbsolutePath')->willReturnCallback(fn (string $path) => $root . $path);
+        $this->varDirectory->method('isFile')->willReturn(true);
+        $this->varDirectory->method('stat')->willReturnCallback(fn (string $path) => match ($path) {
+            $old => ['mtime' => time() - AttachmentService::TMP_FILE_LIFETIME - 60],
+            $fresh => ['mtime' => time() - 60],
+            default => throw new FileSystemException(__('The file is gone.')),
+        });
+        $this->varDirectory->expects($this->once())->method('delete')->with($old);
+
+        $this->assertSame(1, $this->service->cleanTmp());
+    }
+
+    public function testCleanTmpDoesNothingWithoutTheFolder(): void
+    {
+        $this->varDirectory->method('isExist')->willReturn(false);
+        $this->varDirectory->expects($this->never())->method('getDriver');
+
+        $this->assertSame(0, $this->service->cleanTmp());
     }
 }
