@@ -121,6 +121,37 @@ class AttachmentServiceFilesystemTest extends TestCase
         $this->assertFileExists($this->root . '/' . AttachmentService::BASE_PATH . '/7/' . basename($second));
     }
 
+    public function testMoveFromTmpAndSaveSkipsANameMagentoRejectsWithinTheLimit(): void
+    {
+        $upload = $this->upload('a', 'pdf', time());
+
+        // Within the limit this time, and ahead of the real upload; no such file has to exist.
+        $saved = $this->service->moveFromTmpAndSave(7, [
+            ['file' => str_repeat('f', 32) . '.htaccess', 'name' => 'first.pdf'],
+            ['file' => basename($upload), 'name' => 'label.pdf'],
+        ]);
+
+        $this->assertCount(1, $saved);
+        $this->assertFileExists($this->root . '/' . AttachmentService::BASE_PATH . '/7/' . basename($upload));
+    }
+
+    public function testMoveFromTmpAndSaveLeavesATokenNamedFileMagentoRejectsInPlace(): void
+    {
+        $upload = $this->upload('a', 'pdf', time());
+        // Not an upload (the extension is never allowed), but it matches the token pattern.
+        $rejected = $this->file(str_repeat('f', 32) . '.htaccess', time());
+
+        $saved = $this->service->moveFromTmpAndSave(7, [
+            ['file' => basename($upload), 'name' => 'label.pdf'],
+            ['file' => basename($rejected), 'name' => 'second.pdf'],
+        ]);
+
+        $this->assertCount(1, $saved);
+        $this->assertFileExists($this->root . '/' . AttachmentService::BASE_PATH . '/7/' . basename($upload));
+        $this->assertFileExists($rejected);
+        $this->assertFileDoesNotExist($this->root . '/' . AttachmentService::BASE_PATH . '/7/' . basename($rejected));
+    }
+
     public function testCleanTmpDeletesTheExpiredUploadNextToATokenNamedFileMagentoRejects(): void
     {
         $expired = time() - AttachmentService::TMP_FILE_LIFETIME - 3600;
