@@ -136,7 +136,14 @@ class AttachmentService
             $destDir = self::BASE_PATH . '/' . $rmaId;
             $destPath = $destDir . '/' . $fileName;
 
-            if (!$this->varDirectory->isExist($sourcePath) || $this->varDirectory->isExist($destPath)) {
+            try {
+                if (!$this->varDirectory->isExist($sourcePath) || $this->varDirectory->isExist($destPath)) {
+                    continue;
+                }
+            } catch (ValidatorException) {
+                // The name comes from the request. Magento's path validator refuses a token-shaped one
+                // that ends in ".htaccess" before it looks for the file; it was never an upload, and it
+                // may not fail the save of the files around it.
                 continue;
             }
 
