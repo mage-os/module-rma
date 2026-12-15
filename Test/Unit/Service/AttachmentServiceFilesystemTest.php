@@ -104,6 +104,36 @@ class AttachmentServiceFilesystemTest extends TestCase
         $this->assertFileExists($folder . '/keep.txt');
     }
 
+    public function testMoveFromTmpAndSaveKeepsTheAttachmentsWhenMagentoRejectsASurplusName(): void
+    {
+        $first = $this->upload('a', 'pdf', time());
+        $second = $this->upload('b', 'pdf', time());
+
+        // A token-shaped name that Magento's deny list refuses; no such file has to exist.
+        $saved = $this->service->moveFromTmpAndSave(7, [
+            ['file' => basename($first), 'name' => 'label.pdf'],
+            ['file' => basename($second), 'name' => 'packaging.pdf'],
+            ['file' => str_repeat('f', 32) . '.htaccess', 'name' => 'third.pdf'],
+        ]);
+
+        $this->assertCount(self::MAX_FILES, $saved);
+        $this->assertFileExists($this->root . '/' . AttachmentService::BASE_PATH . '/7/' . basename($first));
+        $this->assertFileExists($this->root . '/' . AttachmentService::BASE_PATH . '/7/' . basename($second));
+    }
+
+    public function testCleanTmpDeletesTheExpiredUploadNextToATokenNamedFileMagentoRejects(): void
+    {
+        $expired = time() - AttachmentService::TMP_FILE_LIFETIME - 3600;
+        $old = $this->upload('a', 'pdf', $expired);
+        // Not an upload (the extension is never allowed), but it matches the token pattern.
+        $rejected = $this->file(str_repeat('f', 32) . '.htaccess', $expired);
+
+        $this->assertSame(1, $this->service->cleanTmp());
+
+        $this->assertFileDoesNotExist($old);
+        $this->assertFileExists($rejected);
+    }
+
     private function upload(string $char, string $extension, int $mtime): string
     {
         return $this->file(str_repeat($char, 32) . '.' . $extension, $mtime);

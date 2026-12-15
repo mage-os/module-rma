@@ -21,6 +21,7 @@ use Magento\MediaStorage\Model\File\UploaderFactory;
 use MageOS\RMA\Model\Config\Source\AllowedExtensions;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Framework\Exception\ValidatorException;
 
 class AttachmentService
 {
@@ -183,22 +184,30 @@ class AttachmentService
 
         $deleted = 0;
         $olderThan = time() - $lifetime;
-        // search(), not read(): read() validates every entry of the folder, and Magento's deny list
-        // throws on a ".htaccess" there before the names can be filtered. The pattern only narrows
-        // the listing; the token and file checks below still decide.
-        $candidates = $this->varDirectory->search(str_repeat('[a-f0-9]', 32) . '.*', self::BASE_TMP_PATH);
-        foreach ($candidates as $path) {
-            if (!preg_match(self::TMP_FILE_PATTERN, basename($path)) || !$this->varDirectory->isFile($path)) {
+        // The driver lists the folder, not the directory: read() and search() validate every path they
+        // return, and Magento's deny list throws on a name with "htaccess" in it before the names can
+        // be filtered, which would stop the whole run. The pattern only narrows the listing; each
+        // candidate is checked by name and then goes through the validating directory calls alone.
+        $candidates = $this->varDirectory->getDriver()->search(
+            str_repeat('[a-f0-9]', 32) . '.*',
+            $this->varDirectory->getAbsolutePath(self::BASE_TMP_PATH)
+        );
+        foreach ($candidates as $candidate) {
+            $fileName = basename((string)$candidate);
+            if (!preg_match(self::TMP_FILE_PATTERN, $fileName)) {
                 continue;
             }
 
+            $path = self::BASE_TMP_PATH . '/' . $fileName;
             try {
-                if ((int)($this->varDirectory->stat($path)['mtime'] ?? time()) < $olderThan) {
+                if ($this->varDirectory->isFile($path)
+                    && (int)($this->varDirectory->stat($path)['mtime'] ?? time()) < $olderThan
+                ) {
                     $this->varDirectory->delete($path);
                     $deleted++;
                 }
-            } catch (FileSystemException) {
-                // Attached or deleted by another request in the meantime.
+            } catch (FileSystemException|ValidatorException) {
+                // Attached or deleted by another request in the meantime, or a name Magento refuses.
                 continue;
             }
         }
@@ -224,8 +233,10 @@ class AttachmentService
             if ($this->varDirectory->isFile($path)) {
                 $this->varDirectory->delete($path);
             }
-        } catch (FileSystemException) {
-            // Left for cleanTmp().
+        } catch (FileSystemException|ValidatorException) {
+            // A file left behind is for cleanTmp(). A token-shaped name that Magento's path validator
+            // refuses (one ending in ".htaccess") was never an upload. Neither may fail the save that
+            // has just attached the first files.
             return;
         }
     }

@@ -15,6 +15,7 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\File\Mime;
 use Magento\Framework\Filesystem;
 use Magento\Framework\Filesystem\Directory\WriteInterface;
+use Magento\Framework\Filesystem\DriverInterface;
 use Magento\Framework\Serialize\Serializer\Json as JsonSerializer;
 use Magento\MediaStorage\Model\File\UploaderFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -280,11 +281,16 @@ class AttachmentServiceTest extends TestCase
         $gone = AttachmentService::BASE_TMP_PATH . '/' . str_repeat('c', 32) . '.pdf';
         // Matches the listing pattern, not the token: an old file that must stay.
         $foreign = AttachmentService::BASE_TMP_PATH . '/' . str_repeat('d', 32) . '.pdf.bak';
+        $root = '/var/www/var/';
+        $driver = $this->createMock(DriverInterface::class);
+        $driver->method('search')
+            ->with(str_repeat('[a-f0-9]', 32) . '.*', $root . AttachmentService::BASE_TMP_PATH)
+            ->willReturn([$root . $old, $root . $fresh, $root . $gone, $root . $foreign]);
         $this->varDirectory->method('isExist')->willReturn(true);
         $this->varDirectory->expects($this->never())->method('read');
-        $this->varDirectory->method('search')
-            ->with(str_repeat('[a-f0-9]', 32) . '.*', AttachmentService::BASE_TMP_PATH)
-            ->willReturn([$old, $fresh, $gone, $foreign]);
+        $this->varDirectory->expects($this->never())->method('search');
+        $this->varDirectory->method('getDriver')->willReturn($driver);
+        $this->varDirectory->method('getAbsolutePath')->willReturnCallback(fn (string $path) => $root . $path);
         $this->varDirectory->method('isFile')->willReturn(true);
         $this->varDirectory->method('stat')->willReturnCallback(fn (string $path) => match ($path) {
             $old => ['mtime' => time() - AttachmentService::TMP_FILE_LIFETIME - 60],
@@ -299,7 +305,7 @@ class AttachmentServiceTest extends TestCase
     public function testCleanTmpDoesNothingWithoutTheFolder(): void
     {
         $this->varDirectory->method('isExist')->willReturn(false);
-        $this->varDirectory->expects($this->never())->method('search');
+        $this->varDirectory->expects($this->never())->method('getDriver');
 
         $this->assertSame(0, $this->service->cleanTmp());
     }
