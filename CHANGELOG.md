@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `mageos_rma_clean_tmp_attachments` daily cron job (`Cron\CleanTmpAttachments`) and `AttachmentService::cleanTmp()`: temporary attachment uploads older than a day that were never attached (form not submitted or save failed) are deleted from `var/rma/tmp`; only regular files named like an upload token are deleted, so `.htaccess` and sub-folders are left alone. The module now requires `magento/module-cron` by @Bashev in #74
+
+### Changed
+- `AttachmentService::moveFromTmpAndSave()` deletes the uploads past "Maximum Files Per Upload" after attaching the first N, instead of leaving them in the temp folder; a caller that relied on attaching the surplus with a second call has to pass the files in chunks (#74)
+
+### Fixed
+- Saving a return or a comment no longer fails, after moving the attachments ahead of it, when the request contains a token-shaped temp name that Magento's path validator rejects (e.g. `<32 hex>.htaccess`): the name is skipped like any other entry that is not an upload by @Bashev in #75
+
 ## [2.6.2] - 2026-12-03
 
 ### Fixed
