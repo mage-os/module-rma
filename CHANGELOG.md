@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.7.0] - 2026-12-16
 
 ### Added
 - `mageos_rma_clean_tmp_attachments` daily cron job (`Cron\CleanTmpAttachments`) and `AttachmentService::cleanTmp()`: temporary attachment uploads older than a day that were never attached (form not submitted or save failed) are deleted from `var/rma/tmp`; only regular files named like an upload token are deleted, so `.htaccess` and sub-folders are left alone. The module now requires `magento/module-cron` by @Bashev in #74
