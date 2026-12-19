@@ -3,7 +3,13 @@
 ## [Unreleased]
 
 ### Added
-- "Allow Withdrawal of Virtual and Downloadable Items" configuration (`rma/general/allow_virtual_withdrawal`, scope: website, default No) and `ModuleConfig::isVirtualWithdrawalAllowed()`: when enabled, virtual and downloadable items are listed in the customer, guest and admin creation forms and can be withdrawn. They are never shipped, so their return period counts from the order date; after it they are shown greyed out with "Return period expired on …", like expired shipped items. `0` still means no limit. `getCustomerEligibleOrders()` also lists orders with such items placed within the return period. With the setting off nothing changes
+- "Allow Withdrawal of Virtual and Downloadable Items" configuration (`rma/general/allow_virtual_withdrawal`, scope: website, default No) and `ModuleConfig::isVirtualWithdrawalAllowed()`: when enabled, virtual items (order item `is_virtual = 1`: virtual and downloadable products, and configurable or bundle lines without a physical part) are listed in the customer, guest and admin creation forms and can be withdrawn. They are never shipped, so their return period counts from the order date; after it they are shown greyed out with "Return period expired on …", like expired shipped items. `0` still means no limit. `getCustomerEligibleOrders()` also lists orders with such items placed within the return period. They are only offered while the order has an allowed status: see the README for the statuses to add
+
+### Changed
+- Virtual lines are recognised by the order item's `is_virtual` flag instead of the product type: configurable products with a virtual child and bundles with only virtual options are now virtual lines. With "Allow Withdrawal of Virtual and Downloadable Items" off (default) they are **no longer returnable**; before they took the "unshipped = no limit" path and could be returned forever. `OrderEligibility::EXCLUDED_PRODUCT_TYPES` is deprecated and no longer used
+
+### Fixed
+- A bundle shipped separately with physical and virtual options never expired, because its virtual options never ship: they are now skipped when child shipments are converted to parent units
 
 ## [2.7.0] - 2026-12-16
 

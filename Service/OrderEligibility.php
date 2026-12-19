@@ -23,7 +23,8 @@ use Magento\Framework\Exception\NoSuchEntityException;
 class OrderEligibility
 {
     /**
-     * Product types without a shipment; excluded unless "Allow Withdrawal of Virtual and Downloadable Items" is enabled
+     * @deprecated Virtual lines are recognised by the order item's `is_virtual` flag, which also covers
+     *     configurable and bundle lines without a physical part; this constant is no longer used
      */
     const EXCLUDED_PRODUCT_TYPES = ['virtual', 'downloadable'];
     const TABLE_ORDER_ITEM = 'sales_order_item';
@@ -98,7 +99,7 @@ class OrderEligibility
                 continue;
             }
 
-            $isVirtual = in_array($orderItem->getProductType(), self::EXCLUDED_PRODUCT_TYPES, true);
+            $isVirtual = (bool)$orderItem->getIsVirtual();
             if ($isVirtual && !$allowVirtual) {
                 continue;
             }
@@ -190,7 +191,7 @@ class OrderEligibility
                 ->from(['soi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
                 ->where('soi.order_id = main_table.entity_id')
                 ->where('soi.parent_item_id IS NULL')
-                ->where('soi.product_type NOT IN (?)', self::EXCLUDED_PRODUCT_TYPES)
+                ->where('IFNULL(soi.is_virtual, 0) = 0')
                 ->where('soi.qty_ordered - soi.qty_canceled - soi.qty_refunded > soi.qty_shipped');
             $recentShipments = $connection->select()
                 ->from(['ss' => $collection->getTable(self::TABLE_SHIPMENT)], [new Expression('1')])
@@ -202,7 +203,7 @@ class OrderEligibility
                     ->from(['svi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
                     ->where('svi.order_id = main_table.entity_id')
                     ->where('svi.parent_item_id IS NULL')
-                    ->where('svi.product_type IN (?)', self::EXCLUDED_PRODUCT_TYPES)
+                    ->where('svi.is_virtual = 1')
                     ->where('svi.qty_ordered - svi.qty_canceled - svi.qty_refunded > 0')
                     ->where('main_table.created_at >= ?', $cutoffDate);
                 $conditions[] = sprintf('EXISTS (%s)', $recentVirtualItems);
@@ -288,6 +289,11 @@ class OrderEligibility
         $parentShippedQty = null;
         $parentExpiredQty = null;
         foreach ($children as $child) {
+            // A virtual component never ships: it must not hold the parent unit back from expiring
+            if ($child->getIsVirtual()) {
+                continue;
+            }
+
             $ratio = (float)$child->getQtyOrdered() / $parentQtyOrdered;
             if ($ratio <= 0) {
                 continue;
