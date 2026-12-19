@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- "Allow Withdrawal of Virtual and Downloadable Items" configuration (`rma/general/allow_virtual_withdrawal`, scope: website, default No) and `ModuleConfig::isVirtualWithdrawalAllowed()`: when enabled, virtual and downloadable items are listed in the customer, guest and admin creation forms and can be withdrawn. They are never shipped, so their return period counts from the order date; after it they are shown greyed out with "Return period expired on …", like expired shipped items. `0` still means no limit. `getCustomerEligibleOrders()` also lists orders with such items placed within the return period. With the setting off nothing changes
+
 ## [2.7.0] - 2026-12-16
 
 ### Added

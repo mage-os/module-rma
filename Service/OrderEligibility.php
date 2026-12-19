@@ -22,6 +22,9 @@ use Magento\Framework\Exception\NoSuchEntityException;
 
 class OrderEligibility
 {
+    /**
+     * Product types without a shipment; excluded unless "Allow Withdrawal of Virtual and Downloadable Items" is enabled
+     */
     const EXCLUDED_PRODUCT_TYPES = ['virtual', 'downloadable'];
     const TABLE_ORDER_ITEM = 'sales_order_item';
     const TABLE_SHIPMENT = 'sales_shipment';
@@ -81,9 +84,13 @@ class OrderEligibility
         $storeId = (int)$order->getStoreId();
         $alreadyRequested = $this->getAlreadyRequestedQty($orderId);
         $returnPeriod = $this->moduleConfig->getReturnPeriod($storeId);
-        $expiredShipments = $returnPeriod > 0
-            ? $this->getExpiredShipments($orderId, $this->getCutoffDate($returnPeriod))
+        $allowVirtual = $this->moduleConfig->isVirtualWithdrawalAllowed($storeId);
+        $cutoffDate = $returnPeriod > 0 ? $this->getCutoffDate($returnPeriod) : null;
+        $expiredShipments = $cutoffDate !== null
+            ? $this->getExpiredShipments($orderId, $cutoffDate)
             : [];
+        $orderCreatedAt = (string)$order->getCreatedAt();
+        $isOrderExpired = $cutoffDate !== null && $orderCreatedAt !== '' && $orderCreatedAt < $cutoffDate;
 
         $items = [];
         foreach ($order->getItems() as $orderItem) {
@@ -91,7 +98,8 @@ class OrderEligibility
                 continue;
             }
 
-            if (in_array($orderItem->getProductType(), self::EXCLUDED_PRODUCT_TYPES, true)) {
+            $isVirtual = in_array($orderItem->getProductType(), self::EXCLUDED_PRODUCT_TYPES, true);
+            if ($isVirtual && !$allowVirtual) {
                 continue;
             }
 
@@ -105,24 +113,37 @@ class OrderEligibility
                 continue;
             }
 
-            $shipment = $this->getItemExpiredShipment($orderItem, $expiredShipments);
-            $qtyShipped = $shipment[self::KEY_QTY_SHIPPED];
-            $qtyNotShipped = max(
-                0,
-                $qtyOrdered - $qtyCanceled - (int)$orderItem->getQtyRefunded() - $qtyShipped
-            );
-            $qtyWithinPeriod = $qtyNotShipped + max(0, $qtyShipped - $shipment[self::KEY_QTY]);
-            $qtyAvailable = max(0, min($qtyReturnable, $qtyWithinPeriod));
+            if ($isVirtual) {
+                // Never shipped: the whole quantity not refunded is returnable until the period from the order date ends
+                $qtyAvailable = max(
+                    0,
+                    min($qtyReturnable, $qtyOrdered - $qtyCanceled - (int)$orderItem->getQtyRefunded())
+                );
+                $expiredAt = $qtyAvailable > 0 && $isOrderExpired ? $orderCreatedAt : null;
+                if ($expiredAt !== null) {
+                    $qtyAvailable = 0;
+                }
+            } else {
+                $shipment = $this->getItemExpiredShipment($orderItem, $expiredShipments);
+                $qtyShipped = $shipment[self::KEY_QTY_SHIPPED];
+                $qtyNotShipped = max(
+                    0,
+                    $qtyOrdered - $qtyCanceled - (int)$orderItem->getQtyRefunded() - $qtyShipped
+                );
+                $qtyWithinPeriod = $qtyNotShipped + max(0, $qtyShipped - $shipment[self::KEY_QTY]);
+                $qtyAvailable = max(0, min($qtyReturnable, $qtyWithinPeriod));
+                $expiredAt = $shipment[self::KEY_SHIPPED_AT];
+            }
             $disabledReason = '';
 
             if ($qtyAvailable === 0) {
-                if ($shipment[self::KEY_SHIPPED_AT] === null) {
+                if ($expiredAt === null) {
                     continue;
                 }
 
                 $disabledReason = (string)__(
                     'Return period expired on %1',
-                    $this->formatExpiryDate($shipment[self::KEY_SHIPPED_AT], $returnPeriod, $storeId)
+                    $this->formatExpiryDate($expiredAt, $returnPeriod, $storeId)
                 );
             }
 
@@ -163,6 +184,7 @@ class OrderEligibility
         }
 
         if ($returnPeriod > 0) {
+            $cutoffDate = $this->getCutoffDate($returnPeriod);
             $connection = $collection->getConnection();
             $unshippedItems = $connection->select()
                 ->from(['soi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
@@ -173,10 +195,19 @@ class OrderEligibility
             $recentShipments = $connection->select()
                 ->from(['ss' => $collection->getTable(self::TABLE_SHIPMENT)], [new Expression('1')])
                 ->where('ss.order_id = main_table.entity_id')
-                ->where('ss.created_at >= ?', $this->getCutoffDate($returnPeriod));
-            $collection->getSelect()->where(
-                sprintf('EXISTS (%s) OR EXISTS (%s)', $unshippedItems, $recentShipments)
-            );
+                ->where('ss.created_at >= ?', $cutoffDate);
+            $conditions = [sprintf('EXISTS (%s)', $unshippedItems), sprintf('EXISTS (%s)', $recentShipments)];
+            if ($this->moduleConfig->isVirtualWithdrawalAllowed($storeId)) {
+                $recentVirtualItems = $connection->select()
+                    ->from(['svi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
+                    ->where('svi.order_id = main_table.entity_id')
+                    ->where('svi.parent_item_id IS NULL')
+                    ->where('svi.product_type IN (?)', self::EXCLUDED_PRODUCT_TYPES)
+                    ->where('svi.qty_ordered - svi.qty_canceled - svi.qty_refunded > 0')
+                    ->where('main_table.created_at >= ?', $cutoffDate);
+                $conditions[] = sprintf('EXISTS (%s)', $recentVirtualItems);
+            }
+            $collection->getSelect()->where(implode(' OR ', $conditions));
         }
         $collection->setOrder('created_at', 'desc');
 
@@ -281,7 +312,7 @@ class OrderEligibility
     }
 
     /**
-     * @param string $shippedAt
+     * @param string $shippedAt shipment date, or order date for virtual and downloadable items
      * @param int $returnPeriod
      * @param int $storeId
      * @return string

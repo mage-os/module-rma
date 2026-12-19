@@ -6,6 +6,7 @@
                 <enabled>0</enabled>
                 <increment_id_prefix>RMA-</increment_id_prefix>
                 <return_period>30</return_period>
+                <allow_virtual_withdrawal>0</allow_virtual_withdrawal>
             </general>
             <policy>
                 <auto_approve>0</auto_approve>
