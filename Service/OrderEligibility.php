@@ -22,7 +22,15 @@ use Magento\Framework\Exception\NoSuchEntityException;
 
 class OrderEligibility
 {
-    const EXCLUDED_PRODUCT_TYPES = ['virtual', 'downloadable'];
+    /**
+     * Product types treated as virtual when the order item has no `is_virtual` flag
+     */
+    const VIRTUAL_PRODUCT_TYPES = ['virtual', 'downloadable'];
+    /**
+     * @deprecated Use isVirtualItem(): it reads the order item's `is_virtual` flag, which also covers
+     *     configurable and bundle lines without a physical part, and falls back to VIRTUAL_PRODUCT_TYPES
+     */
+    const EXCLUDED_PRODUCT_TYPES = self::VIRTUAL_PRODUCT_TYPES;
     const TABLE_ORDER_ITEM = 'sales_order_item';
     const TABLE_SHIPMENT = 'sales_shipment';
     const TABLE_SHIPMENT_ITEM = 'sales_shipment_item';
@@ -81,9 +89,14 @@ class OrderEligibility
         $storeId = (int)$order->getStoreId();
         $alreadyRequested = $this->getAlreadyRequestedQty($orderId);
         $returnPeriod = $this->moduleConfig->getReturnPeriod($storeId);
-        $expiredShipments = $returnPeriod > 0
-            ? $this->getExpiredShipments($orderId, $this->getCutoffDate($returnPeriod))
+        $allowVirtual = $this->moduleConfig->isVirtualWithdrawalAllowed($storeId);
+        $cutoffDate = $returnPeriod > 0 ? $this->getCutoffDate($returnPeriod) : null;
+        $expiredShipments = $cutoffDate !== null
+            ? $this->getExpiredShipments($orderId, $cutoffDate)
             : [];
+        $orderCreatedAt = (string)$order->getCreatedAt();
+        $isOrderExpired = $cutoffDate !== null && $orderCreatedAt !== '' && $orderCreatedAt < $cutoffDate;
+        $isOrderVirtual = (bool)$order->getIsVirtual();
 
         $items = [];
         foreach ($order->getItems() as $orderItem) {
@@ -91,13 +104,16 @@ class OrderEligibility
                 continue;
             }
 
-            if (in_array($orderItem->getProductType(), self::EXCLUDED_PRODUCT_TYPES, true)) {
+            $isVirtual = $this->isVirtualItem($orderItem, $isOrderVirtual);
+            if ($isVirtual && !$allowVirtual) {
                 continue;
             }
 
             $orderItemId = (int)$orderItem->getItemId();
-            $qtyOrdered = (int)$orderItem->getQtyOrdered();
-            $qtyCanceled = (int)$orderItem->getQtyCanceled();
+            // Stored precision until the end: a decimal quantity (0.5 refunded) must not round up the whole units left
+            $qtyOrdered = (float)$orderItem->getQtyOrdered();
+            $qtyCanceled = (float)$orderItem->getQtyCanceled();
+            $qtyRefunded = (float)$orderItem->getQtyRefunded();
             $qtyAlreadyRequested = $alreadyRequested[$orderItemId] ?? 0;
             $qtyReturnable = $qtyOrdered - $qtyCanceled - $qtyAlreadyRequested;
 
@@ -105,24 +121,31 @@ class OrderEligibility
                 continue;
             }
 
-            $shipment = $this->getItemExpiredShipment($orderItem, $expiredShipments);
-            $qtyShipped = $shipment[self::KEY_QTY_SHIPPED];
-            $qtyNotShipped = max(
-                0,
-                $qtyOrdered - $qtyCanceled - (int)$orderItem->getQtyRefunded() - $qtyShipped
-            );
-            $qtyWithinPeriod = $qtyNotShipped + max(0, $qtyShipped - $shipment[self::KEY_QTY]);
-            $qtyAvailable = max(0, min($qtyReturnable, $qtyWithinPeriod));
+            if ($isVirtual) {
+                // Never shipped: the whole quantity not refunded is returnable until the period from the order date ends
+                $qtyAvailable = $this->toWholeUnits(min($qtyReturnable, $qtyOrdered - $qtyCanceled - $qtyRefunded));
+                $expiredAt = $qtyAvailable > 0 && $isOrderExpired ? $orderCreatedAt : null;
+                if ($expiredAt !== null) {
+                    $qtyAvailable = 0;
+                }
+            } else {
+                $shipment = $this->getItemExpiredShipment($orderItem, $expiredShipments);
+                $qtyShipped = $shipment[self::KEY_QTY_SHIPPED];
+                $qtyNotShipped = max(0, $qtyOrdered - $qtyCanceled - $qtyRefunded - $qtyShipped);
+                $qtyWithinPeriod = $qtyNotShipped + max(0, $qtyShipped - $shipment[self::KEY_QTY]);
+                $qtyAvailable = $this->toWholeUnits(min($qtyReturnable, $qtyWithinPeriod));
+                $expiredAt = $shipment[self::KEY_SHIPPED_AT];
+            }
             $disabledReason = '';
 
             if ($qtyAvailable === 0) {
-                if ($shipment[self::KEY_SHIPPED_AT] === null) {
+                if ($expiredAt === null) {
                     continue;
                 }
 
                 $disabledReason = (string)__(
                     'Return period expired on %1',
-                    $this->formatExpiryDate($shipment[self::KEY_SHIPPED_AT], $returnPeriod, $storeId)
+                    $this->formatExpiryDate($expiredAt, $returnPeriod, $storeId)
                 );
             }
 
@@ -130,7 +153,7 @@ class OrderEligibility
                 'order_item_id' => $orderItemId,
                 'name' => $orderItem->getName(),
                 'sku' => $orderItem->getSku(),
-                'qty_ordered' => $qtyOrdered,
+                'qty_ordered' => (int)$qtyOrdered,
                 'qty_already_requested' => $qtyAlreadyRequested,
                 'qty_available' => $qtyAvailable,
                 'is_eligible' => $qtyAvailable > 0,
@@ -163,20 +186,30 @@ class OrderEligibility
         }
 
         if ($returnPeriod > 0) {
+            $cutoffDate = $this->getCutoffDate($returnPeriod);
             $connection = $collection->getConnection();
             $unshippedItems = $connection->select()
                 ->from(['soi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
                 ->where('soi.order_id = main_table.entity_id')
                 ->where('soi.parent_item_id IS NULL')
-                ->where('soi.product_type NOT IN (?)', self::EXCLUDED_PRODUCT_TYPES)
+                ->where('COALESCE(soi.is_virtual, NULLIF(main_table.is_virtual, 0), soi.product_type IN (?), 0) = 0', self::VIRTUAL_PRODUCT_TYPES)
                 ->where('soi.qty_ordered - soi.qty_canceled - soi.qty_refunded > soi.qty_shipped');
             $recentShipments = $connection->select()
                 ->from(['ss' => $collection->getTable(self::TABLE_SHIPMENT)], [new Expression('1')])
                 ->where('ss.order_id = main_table.entity_id')
-                ->where('ss.created_at >= ?', $this->getCutoffDate($returnPeriod));
-            $collection->getSelect()->where(
-                sprintf('EXISTS (%s) OR EXISTS (%s)', $unshippedItems, $recentShipments)
-            );
+                ->where('ss.created_at >= ?', $cutoffDate);
+            $conditions = [sprintf('EXISTS (%s)', $unshippedItems), sprintf('EXISTS (%s)', $recentShipments)];
+            if ($this->moduleConfig->isVirtualWithdrawalAllowed($storeId)) {
+                $recentVirtualItems = $connection->select()
+                    ->from(['svi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
+                    ->where('svi.order_id = main_table.entity_id')
+                    ->where('svi.parent_item_id IS NULL')
+                    ->where('COALESCE(svi.is_virtual, NULLIF(main_table.is_virtual, 0), svi.product_type IN (?), 0) = 1', self::VIRTUAL_PRODUCT_TYPES)
+                    ->where('svi.qty_ordered - svi.qty_canceled - svi.qty_refunded > 0')
+                    ->where('main_table.created_at >= ?', $cutoffDate);
+                $conditions[] = sprintf('EXISTS (%s)', $recentVirtualItems);
+            }
+            $collection->getSelect()->where(implode(' OR ', $conditions));
         }
         $collection->setOrder('created_at', 'desc');
 
@@ -230,6 +263,37 @@ class OrderEligibility
     }
 
     /**
+     * A line without a physical part: the order item's `is_virtual` flag; when the flag is missing, a virtual
+     * order, then the product type. Multishipping leaves the flag empty on every item of its virtual (billing
+     * address) order: Quote\Address\Item::importQuoteItem() does not copy it, also for configurable and bundle
+     * parents, whose type alone does not tell.
+     *
+     * @param OrderItemInterface $orderItem
+     * @param bool $isOrderVirtual the order has no physical item (`sales_order.is_virtual`)
+     * @return bool
+     */
+    protected function isVirtualItem(OrderItemInterface $orderItem, bool $isOrderVirtual = false): bool
+    {
+        $isVirtual = $orderItem->getIsVirtual();
+        if ($isVirtual !== null && $isVirtual !== '') {
+            return (bool)$isVirtual;
+        }
+
+        return $isOrderVirtual || in_array($orderItem->getProductType(), self::VIRTUAL_PRODUCT_TYPES, true);
+    }
+
+    /**
+     * Whole units for the integer RMA quantity, from a quantity at stored (decimal) precision
+     *
+     * @param float $qty
+     * @return int
+     */
+    protected function toWholeUnits(float $qty): int
+    {
+        return max(0, (int)floor(round($qty, 4)));
+    }
+
+    /**
      * @param OrderItemInterface $orderItem
      * @param array $expiredShipments
      * @return array
@@ -257,6 +321,11 @@ class OrderEligibility
         $parentShippedQty = null;
         $parentExpiredQty = null;
         foreach ($children as $child) {
+            // A virtual component never ships: it must not hold the parent unit back from expiring
+            if ($this->isVirtualItem($child)) {
+                continue;
+            }
+
             $ratio = (float)$child->getQtyOrdered() / $parentQtyOrdered;
             if ($ratio <= 0) {
                 continue;
@@ -281,7 +350,7 @@ class OrderEligibility
     }
 
     /**
-     * @param string $shippedAt
+     * @param string $shippedAt shipment date, or order date for virtual and downloadable items
      * @param int $returnPeriod
      * @param int $storeId
      * @return string

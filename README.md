@@ -31,6 +31,7 @@ Module settings are located at **Stores > Configuration > Sales > RMA - Return M
 | Enable RMA | Yes/No | No | Enable or disable the RMA feature (scope: website) |
 | Increment ID Prefix | Text | `RMA-` | Prefix for the return increment ID (e.g. `RMA-000001`) |
 | Return Period (Days) | Numeric | `30` | Number of days within which a return can be requested. Unshipped items have no limit; for shipped items the count starts from the shipment date. By law the period starts when the customer receives the goods, which Magento cannot know: set this value adding the expected delivery time to the legal period (e.g. 14 + 3 = 17). `0` = no limit |
+| Allow Withdrawal of Virtual and Downloadable Items | Yes/No | No | Lets customers withdraw from virtual items (licences, services, digital content). Their return period counts from the order date, and the order must have an allowed status, see [Virtual and downloadable items](#virtual-and-downloadable-items) (scope: website) |
 
 ### Policy
 
@@ -210,7 +211,7 @@ An order is eligible for a return request if **all** of these conditions are met
 
 1. **RMA enabled** — the module is enabled for the order's website (`isEnabled()`)
 2. **Allowed status** — the order status is among those configured in "Allowed Order Statuses"
-3. **Available items** — the order has at least one item with remaining returnable quantity (qty ordered − qty canceled − qty already requested in other RMAs > 0) that is still within the return period (see below). Virtual items, downloadable items, and child items of configurable/bundle products are excluded (the parent item is the returnable line)
+3. **Available items** — the order has at least one item with remaining returnable quantity (qty ordered − qty canceled − qty already requested in other RMAs > 0) that is still within the return period (see below). Child items of configurable/bundle products are excluded (the parent item is the returnable line); virtual items (the order item's `is_virtual` flag, or, when the flag is missing, a virtual order or the product type `virtual`/`downloadable`) are excluded unless "Allow Withdrawal of Virtual and Downloadable Items" is enabled
 
 ### Return period
 
@@ -230,7 +231,23 @@ Example with a 30-day period: 3 units ordered, 2 shipped 40 days ago and 1 shipp
 
 For bundle products shipped separately, child shipments are converted to parent units: a parent unit counts as expired only when all its components have expired.
 
-Items whose returnable quantity is `0` because of the return period are still returned by `getEligibleItems()` with `is_eligible = false` and a localized `disabled_reason`; the customer, guest and admin creation forms show them greyed out and not selectable. Items that are virtual, downloadable or already fully requested are not returned at all. The same quantity check is enforced server side when the RMA is submitted (frontend, admin and GraphQL).
+Items whose returnable quantity is `0` because of the return period are still returned by `getEligibleItems()` with `is_eligible = false` and a localized `disabled_reason`; the customer, guest and admin creation forms show them greyed out and not selectable. Items that are already fully requested, and virtual items while their withdrawal is not allowed, are not returned at all. The same quantity check is enforced server side when the RMA is submitted (frontend, admin and GraphQL).
+
+### Virtual and downloadable items
+
+A line is virtual when its order item has `is_virtual = 1`: virtual and downloadable products, and configurable or bundle lines whose selected product or options have no physical part. Magento multishipping saves order items without the flag; for those, a virtual order makes every line virtual, otherwise the product type decides. By default these lines cannot be returned. With **Allow Withdrawal of Virtual and Downloadable Items** enabled they are treated like the other items, except for the start of the return period:
+
+- They are never shipped, so the period counts from the **order date** (`sales_order.created_at`), the date the distance contract is concluded. For digital content and services the EU withdrawal period starts on that day (Directive 2011/83/EU, art. 9(2))
+- Returnable quantity: `min(qty ordered − qty canceled − qty already requested, qty ordered − qty canceled − qty refunded)`
+- After the period the item is returned with `is_eligible = false` and "Return period expired on …" (order date + Return Period), and the forms show it greyed out
+- `0` = no limit, as for shipped items
+- In a bundle shipped separately with physical and virtual options, the line is physical; its virtual options are ignored when the shipments are converted to parent units, so they do not keep it from expiring
+
+> **Order status.** Virtual items are only offered while the order status is in "Allowed Order Statuses", but their period runs from the order date. Orders with physical items stay `processing` until shipped, and orders paid offline stay `pending` until invoiced. Add those statuses, or the period can end before the customer can withdraw.
+
+A return does not refund the order or revoke access by itself: Magento expires download links only once the item is fully refunded through a credit memo. The default resolution types are Repair, Return and Exchange; add a refund resolution type if you accept withdrawals of digital products.
+
+Whether the right of withdrawal applies to a digital product (e.g. it may be lost once the download starts with the customer's consent) is a legal decision of the merchant; the setting only makes the withdrawal possible.
 
 The logic is centralized in the `Service\OrderEligibility` service with the following methods:
 
@@ -238,7 +255,7 @@ The logic is centralized in the `Service\OrderEligibility` service with the foll
 |---|---|
 | `isOrderEligible(OrderInterface $order): bool` | Checks all 3 conditions |
 | `getEligibleItems(OrderInterface $order): array` | Returns items with remaining quantity, each with `qty_available`, `is_eligible` and `disabled_reason` |
-| `getCustomerEligibleOrders(int $customerId, int $storeId): Collection` | Customer orders with an allowed status that have unshipped items or a shipment within the return period |
+| `getCustomerEligibleOrders(int $customerId, int $storeId): Collection` | Customer orders with an allowed status that have unshipped items or a shipment within the return period, or (when allowed) virtual items ordered within the return period |
 
 ## Repositories and Service Contracts
 

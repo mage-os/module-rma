@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- "Allow Withdrawal of Virtual and Downloadable Items" configuration (`rma/general/allow_virtual_withdrawal`, scope: website, default No) and `ModuleConfig::isVirtualWithdrawalAllowed()`: when enabled, virtual items (order item `is_virtual = 1`: virtual and downloadable products, and configurable or bundle lines without a physical part) are listed in the customer, guest and admin creation forms and can be withdrawn. They are never shipped, so their return period counts from the order date; after it they are shown greyed out with "Return period expired on …", like expired shipped items. `0` still means no limit. `getCustomerEligibleOrders()` also lists orders with such items placed within the return period. They are only offered while the order has an allowed status: see the README for the statuses to add
+
+### Changed
+- Virtual lines are recognised by the order item's `is_virtual` flag instead of the product type: configurable products with a virtual child and bundles with only virtual options are now virtual lines. With "Allow Withdrawal of Virtual and Downloadable Items" off (default) they are **no longer returnable**; before they took the "unshipped = no limit" path and could be returned forever. When an order item has no flag, a virtual order (`sales_order.is_virtual`) makes it virtual, otherwise its product type decides (`virtual` and `downloadable` are virtual), in `getEligibleItems()`, for bundle options and in both order list subqueries: Magento multishipping saves order items without it. `OrderEligibility::VIRTUAL_PRODUCT_TYPES` lists those types and `isVirtualItem()` applies the rule; `EXCLUDED_PRODUCT_TYPES` is deprecated
+
+### Fixed
+- A bundle shipped separately with physical and virtual options never expired, because its virtual options never ship: they are now skipped when child shipments are converted to parent units
+- Virtual and downloadable items of multishipping orders were treated as unshipped physical items, returnable without a time limit even with "Allow Withdrawal of Virtual and Downloadable Items" off: `Quote\Address\Item::importQuoteItem()` does not copy `is_virtual`, so these order items have `is_virtual = NULL`. They now fall back to the product type, and on a virtual order every line without the flag is virtual: multishipping also leaves it empty on configurable and bundle parents, whose type does not tell
+- Decimal quantities were truncated before the returnable quantity was computed: with 1 ordered and 0.5 refunded through a credit memo, 1 unit was offered. Ordered, canceled and refunded quantities now keep their stored precision, and only the available quantity is rounded down to whole units
+
 ## [2.7.0] - 2026-12-16
 
 ### Added

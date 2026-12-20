@@ -20,6 +20,7 @@ class ModuleConfig
     const XML_PATH_ENABLED = self::GROUP_GENERAL . 'enabled';
     const XML_PATH_INCREMENT_ID_PREFIX = self::GROUP_GENERAL . 'increment_id_prefix';
     const XML_PATH_RETURN_PERIOD = self::GROUP_GENERAL . 'return_period';
+    const XML_PATH_ALLOW_VIRTUAL_WITHDRAWAL = self::GROUP_GENERAL . 'allow_virtual_withdrawal';
 
     const XML_PATH_AUTO_APPROVE = self::GROUP_POLICY . 'auto_approve';
     const XML_PATH_ALLOWED_ORDER_STATUSES = self::GROUP_POLICY . 'allowed_order_statuses';
@@ -92,6 +93,19 @@ class ModuleConfig
     {
         return (int)$this->scopeConfig->getValue(
             self::XML_PATH_RETURN_PERIOD,
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+    }
+
+    /**
+     * @param int $storeId
+     * @return bool
+     */
+    public function isVirtualWithdrawalAllowed(int $storeId = 0): bool
+    {
+        return $this->scopeConfig->isSetFlag(
+            self::XML_PATH_ALLOW_VIRTUAL_WITHDRAWAL,
             ScopeInterface::SCOPE_STORE,
             $storeId
         );

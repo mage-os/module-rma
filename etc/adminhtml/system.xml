@@ -21,6 +21,11 @@
                     <validate>validate-digits</validate>
                     <comment>Number of days within which a return can be requested. For unshipped items there is no limit; for shipped items the count starts from the shipment date. By law, the return period starts from the date the customer receives the goods, but Magento cannot know the delivery date: set this value adding the expected delivery time to the legal return period (e.g. 14 days + 3 days delivery = 17). 0 = no limit.</comment>
                 </field>
+                <field id="allow_virtual_withdrawal" translate="label comment" type="select" sortOrder="40" showInDefault="1" showInWebsite="1" showInStore="0">
+                    <label>Allow Withdrawal of Virtual and Downloadable Items</label>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <comment>If enabled, virtual items (virtual and downloadable products, and configurable or bundle lines without a physical part) can be withdrawn like physical items. They are never shipped, so the return period counts from the order date (the date the contract is concluded). 0 = no limit applies to them as well. They are only offered while the order status is in &quot;Allowed Order Statuses&quot;: orders with physical items stay &quot;processing&quot; until shipped and orders paid offline stay &quot;pending&quot; until invoiced, so add those statuses or the period can end before the customer can withdraw.</comment>
+                </field>
             </group>
             <group id="policy" translate="label" sortOrder="20" showInDefault="1" showInWebsite="1" showInStore="0">
                 <label>Policy</label>
