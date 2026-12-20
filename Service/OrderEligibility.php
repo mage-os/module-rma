@@ -23,10 +23,14 @@ use Magento\Framework\Exception\NoSuchEntityException;
 class OrderEligibility
 {
     /**
-     * @deprecated Virtual lines are recognised by the order item's `is_virtual` flag, which also covers
-     *     configurable and bundle lines without a physical part; this constant is no longer used
+     * Product types treated as virtual when the order item has no `is_virtual` flag
      */
-    const EXCLUDED_PRODUCT_TYPES = ['virtual', 'downloadable'];
+    const VIRTUAL_PRODUCT_TYPES = ['virtual', 'downloadable'];
+    /**
+     * @deprecated Use isVirtualItem(): it reads the order item's `is_virtual` flag, which also covers
+     *     configurable and bundle lines without a physical part, and falls back to VIRTUAL_PRODUCT_TYPES
+     */
+    const EXCLUDED_PRODUCT_TYPES = self::VIRTUAL_PRODUCT_TYPES;
     const TABLE_ORDER_ITEM = 'sales_order_item';
     const TABLE_SHIPMENT = 'sales_shipment';
     const TABLE_SHIPMENT_ITEM = 'sales_shipment_item';
@@ -99,7 +103,7 @@ class OrderEligibility
                 continue;
             }
 
-            $isVirtual = (bool)$orderItem->getIsVirtual();
+            $isVirtual = $this->isVirtualItem($orderItem);
             if ($isVirtual && !$allowVirtual) {
                 continue;
             }
@@ -191,7 +195,7 @@ class OrderEligibility
                 ->from(['soi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
                 ->where('soi.order_id = main_table.entity_id')
                 ->where('soi.parent_item_id IS NULL')
-                ->where('IFNULL(soi.is_virtual, 0) = 0')
+                ->where('COALESCE(soi.is_virtual, soi.product_type IN (?), 0) = 0', self::VIRTUAL_PRODUCT_TYPES)
                 ->where('soi.qty_ordered - soi.qty_canceled - soi.qty_refunded > soi.qty_shipped');
             $recentShipments = $connection->select()
                 ->from(['ss' => $collection->getTable(self::TABLE_SHIPMENT)], [new Expression('1')])
@@ -203,7 +207,7 @@ class OrderEligibility
                     ->from(['svi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
                     ->where('svi.order_id = main_table.entity_id')
                     ->where('svi.parent_item_id IS NULL')
-                    ->where('svi.is_virtual = 1')
+                    ->where('COALESCE(svi.is_virtual, svi.product_type IN (?), 0) = 1', self::VIRTUAL_PRODUCT_TYPES)
                     ->where('svi.qty_ordered - svi.qty_canceled - svi.qty_refunded > 0')
                     ->where('main_table.created_at >= ?', $cutoffDate);
                 $conditions[] = sprintf('EXISTS (%s)', $recentVirtualItems);
@@ -262,6 +266,23 @@ class OrderEligibility
     }
 
     /**
+     * A line without a physical part: the order item's `is_virtual` flag, or its product type when the flag is
+     * missing. Multishipping leaves the flag empty: Quote\Address\Item::importQuoteItem() does not copy it.
+     *
+     * @param OrderItemInterface $orderItem
+     * @return bool
+     */
+    protected function isVirtualItem(OrderItemInterface $orderItem): bool
+    {
+        $isVirtual = $orderItem->getIsVirtual();
+        if ($isVirtual !== null && $isVirtual !== '') {
+            return (bool)$isVirtual;
+        }
+
+        return in_array($orderItem->getProductType(), self::VIRTUAL_PRODUCT_TYPES, true);
+    }
+
+    /**
      * @param OrderItemInterface $orderItem
      * @param array $expiredShipments
      * @return array
@@ -290,7 +311,7 @@ class OrderEligibility
         $parentExpiredQty = null;
         foreach ($children as $child) {
             // A virtual component never ships: it must not hold the parent unit back from expiring
-            if ($child->getIsVirtual()) {
+            if ($this->isVirtualItem($child)) {
                 continue;
             }
 
