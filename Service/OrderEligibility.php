@@ -96,6 +96,7 @@ class OrderEligibility
             : [];
         $orderCreatedAt = (string)$order->getCreatedAt();
         $isOrderExpired = $cutoffDate !== null && $orderCreatedAt !== '' && $orderCreatedAt < $cutoffDate;
+        $isOrderVirtual = (bool)$order->getIsVirtual();
 
         $items = [];
         foreach ($order->getItems() as $orderItem) {
@@ -103,14 +104,16 @@ class OrderEligibility
                 continue;
             }
 
-            $isVirtual = $this->isVirtualItem($orderItem);
+            $isVirtual = $this->isVirtualItem($orderItem, $isOrderVirtual);
             if ($isVirtual && !$allowVirtual) {
                 continue;
             }
 
             $orderItemId = (int)$orderItem->getItemId();
-            $qtyOrdered = (int)$orderItem->getQtyOrdered();
-            $qtyCanceled = (int)$orderItem->getQtyCanceled();
+            // Stored precision until the end: a decimal quantity (0.5 refunded) must not round up the whole units left
+            $qtyOrdered = (float)$orderItem->getQtyOrdered();
+            $qtyCanceled = (float)$orderItem->getQtyCanceled();
+            $qtyRefunded = (float)$orderItem->getQtyRefunded();
             $qtyAlreadyRequested = $alreadyRequested[$orderItemId] ?? 0;
             $qtyReturnable = $qtyOrdered - $qtyCanceled - $qtyAlreadyRequested;
 
@@ -120,10 +123,7 @@ class OrderEligibility
 
             if ($isVirtual) {
                 // Never shipped: the whole quantity not refunded is returnable until the period from the order date ends
-                $qtyAvailable = max(
-                    0,
-                    min($qtyReturnable, $qtyOrdered - $qtyCanceled - (int)$orderItem->getQtyRefunded())
-                );
+                $qtyAvailable = $this->toWholeUnits(min($qtyReturnable, $qtyOrdered - $qtyCanceled - $qtyRefunded));
                 $expiredAt = $qtyAvailable > 0 && $isOrderExpired ? $orderCreatedAt : null;
                 if ($expiredAt !== null) {
                     $qtyAvailable = 0;
@@ -131,12 +131,9 @@ class OrderEligibility
             } else {
                 $shipment = $this->getItemExpiredShipment($orderItem, $expiredShipments);
                 $qtyShipped = $shipment[self::KEY_QTY_SHIPPED];
-                $qtyNotShipped = max(
-                    0,
-                    $qtyOrdered - $qtyCanceled - (int)$orderItem->getQtyRefunded() - $qtyShipped
-                );
+                $qtyNotShipped = max(0, $qtyOrdered - $qtyCanceled - $qtyRefunded - $qtyShipped);
                 $qtyWithinPeriod = $qtyNotShipped + max(0, $qtyShipped - $shipment[self::KEY_QTY]);
-                $qtyAvailable = max(0, min($qtyReturnable, $qtyWithinPeriod));
+                $qtyAvailable = $this->toWholeUnits(min($qtyReturnable, $qtyWithinPeriod));
                 $expiredAt = $shipment[self::KEY_SHIPPED_AT];
             }
             $disabledReason = '';
@@ -156,7 +153,7 @@ class OrderEligibility
                 'order_item_id' => $orderItemId,
                 'name' => $orderItem->getName(),
                 'sku' => $orderItem->getSku(),
-                'qty_ordered' => $qtyOrdered,
+                'qty_ordered' => (int)$qtyOrdered,
                 'qty_already_requested' => $qtyAlreadyRequested,
                 'qty_available' => $qtyAvailable,
                 'is_eligible' => $qtyAvailable > 0,
@@ -195,7 +192,7 @@ class OrderEligibility
                 ->from(['soi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
                 ->where('soi.order_id = main_table.entity_id')
                 ->where('soi.parent_item_id IS NULL')
-                ->where('COALESCE(soi.is_virtual, soi.product_type IN (?), 0) = 0', self::VIRTUAL_PRODUCT_TYPES)
+                ->where('COALESCE(soi.is_virtual, NULLIF(main_table.is_virtual, 0), soi.product_type IN (?), 0) = 0', self::VIRTUAL_PRODUCT_TYPES)
                 ->where('soi.qty_ordered - soi.qty_canceled - soi.qty_refunded > soi.qty_shipped');
             $recentShipments = $connection->select()
                 ->from(['ss' => $collection->getTable(self::TABLE_SHIPMENT)], [new Expression('1')])
@@ -207,7 +204,7 @@ class OrderEligibility
                     ->from(['svi' => $collection->getTable(self::TABLE_ORDER_ITEM)], [new Expression('1')])
                     ->where('svi.order_id = main_table.entity_id')
                     ->where('svi.parent_item_id IS NULL')
-                    ->where('COALESCE(svi.is_virtual, svi.product_type IN (?), 0) = 1', self::VIRTUAL_PRODUCT_TYPES)
+                    ->where('COALESCE(svi.is_virtual, NULLIF(main_table.is_virtual, 0), svi.product_type IN (?), 0) = 1', self::VIRTUAL_PRODUCT_TYPES)
                     ->where('svi.qty_ordered - svi.qty_canceled - svi.qty_refunded > 0')
                     ->where('main_table.created_at >= ?', $cutoffDate);
                 $conditions[] = sprintf('EXISTS (%s)', $recentVirtualItems);
@@ -266,20 +263,34 @@ class OrderEligibility
     }
 
     /**
-     * A line without a physical part: the order item's `is_virtual` flag, or its product type when the flag is
-     * missing. Multishipping leaves the flag empty: Quote\Address\Item::importQuoteItem() does not copy it.
+     * A line without a physical part: the order item's `is_virtual` flag; when the flag is missing, a virtual
+     * order, then the product type. Multishipping leaves the flag empty on every item of its virtual (billing
+     * address) order: Quote\Address\Item::importQuoteItem() does not copy it, also for configurable and bundle
+     * parents, whose type alone does not tell.
      *
      * @param OrderItemInterface $orderItem
+     * @param bool $isOrderVirtual the order has no physical item (`sales_order.is_virtual`)
      * @return bool
      */
-    protected function isVirtualItem(OrderItemInterface $orderItem): bool
+    protected function isVirtualItem(OrderItemInterface $orderItem, bool $isOrderVirtual = false): bool
     {
         $isVirtual = $orderItem->getIsVirtual();
         if ($isVirtual !== null && $isVirtual !== '') {
             return (bool)$isVirtual;
         }
 
-        return in_array($orderItem->getProductType(), self::VIRTUAL_PRODUCT_TYPES, true);
+        return $isOrderVirtual || in_array($orderItem->getProductType(), self::VIRTUAL_PRODUCT_TYPES, true);
+    }
+
+    /**
+     * Whole units for the integer RMA quantity, from a quantity at stored (decimal) precision
+     *
+     * @param float $qty
+     * @return int
+     */
+    protected function toWholeUnits(float $qty): int
+    {
+        return max(0, (int)floor(round($qty, 4)));
     }
 
     /**

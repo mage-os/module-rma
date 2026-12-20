@@ -21,6 +21,7 @@ use Magento\Sales\Model\ResourceModel\Order\CollectionFactory as OrderCollection
 use Magento\Store\Api\Data\StoreInterface;
 use Magento\Store\Model\ScopeInterface;
 use Magento\Store\Model\StoreManagerInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -71,9 +72,11 @@ class OrderEligibilityTest extends TestCase
         int $storeId = 1,
         string $status = 'complete',
         array $items = [],
-        ?string $createdAt = null
+        ?string $createdAt = null,
+        int $isVirtual = 0
     ): OrderInterface&MockObject {
         $order = $this->createMock(OrderInterface::class);
+        $order->method('getIsVirtual')->willReturn($isVirtual);
         $order->method('getStoreId')->willReturn($storeId);
         $order->method('getCreatedAt')->willReturn($createdAt);
         $order->method('getStatus')->willReturn($status);
@@ -205,12 +208,12 @@ class OrderEligibilityTest extends TestCase
         ?int $parentItemId,
         string $productType,
         int $itemId,
-        int $qtyOrdered,
+        float $qtyOrdered,
         string $name = 'Product',
         string $sku = 'SKU-001',
-        int $qtyShipped = 0,
-        int $qtyCanceled = 0,
-        int $qtyRefunded = 0,
+        float $qtyShipped = 0,
+        float $qtyCanceled = 0,
+        float $qtyRefunded = 0,
         ?bool $isVirtual = null,
         bool $isVirtualFlagMissing = false
     ): OrderItemInterface&MockObject {
@@ -1227,6 +1230,128 @@ class OrderEligibilityTest extends TestCase
         $this->assertFalse($result[0]['is_eligible']);
     }
 
+    /**
+     * Multishipping: a configurable parent with a virtual selection on the virtual (billing address) order,
+     * both item flags NULL
+     */
+    private function createVirtualOrderWithFlaglessConfigurable(string $createdAt): OrderInterface&MockObject
+    {
+        $child = $this->createOrderItem(parentItemId: 10, productType: 'virtual', itemId: 11, qtyOrdered: 1, isVirtualFlagMissing: true);
+        $parent = $this->createOrderItem(parentItemId: null, productType: 'configurable', itemId: 10, qtyOrdered: 1, isVirtualFlagMissing: true);
+
+        return $this->createOrder(items: [$parent, $child], createdAt: $createdAt, isVirtual: 1);
+    }
+
+    public function testGetEligibleItemsSkipsFlaglessConfigurableOnVirtualOrderWhenNotAllowed(): void
+    {
+        $this->moduleConfig->method('isVirtualWithdrawalAllowed')->willReturn(false);
+        $this->moduleConfig->method('getReturnPeriod')->willReturn(30);
+
+        /** @var OrderEligibility&MockObject $service */
+        $service = $this->createService(['getAlreadyRequestedQty', 'getExpiredShipments', 'getCutoffDate']);
+        $service->method('getAlreadyRequestedQty')->willReturn([]);
+        $service->method('getExpiredShipments')->willReturn([]);
+        $service->method('getCutoffDate')->willReturn('2026-01-10 10:00:00');
+
+        $this->assertSame([], $service->getEligibleItems($this->createVirtualOrderWithFlaglessConfigurable('2026-01-20 10:00:00')));
+    }
+
+    public function testGetEligibleItemsFlaglessConfigurableOnVirtualOrderIsEligibleWithinPeriod(): void
+    {
+        $this->moduleConfig->method('isVirtualWithdrawalAllowed')->willReturn(true);
+        $this->moduleConfig->method('getReturnPeriod')->willReturn(30);
+        $this->timezone->expects($this->never())->method('formatDateTime');
+
+        /** @var OrderEligibility&MockObject $service */
+        $service = $this->createService(['getAlreadyRequestedQty', 'getExpiredShipments', 'getCutoffDate']);
+        $service->method('getAlreadyRequestedQty')->willReturn([]);
+        $service->method('getExpiredShipments')->willReturn([]);
+        $service->method('getCutoffDate')->willReturn('2026-01-10 10:00:00');
+
+        $result = $service->getEligibleItems($this->createVirtualOrderWithFlaglessConfigurable('2026-01-20 10:00:00'));
+
+        $this->assertSame([10], array_column($result, 'order_item_id'));
+        $this->assertTrue($result[0]['is_eligible']);
+    }
+
+    public function testGetEligibleItemsFlaglessConfigurableOnVirtualOrderExpiresFromOrderDate(): void
+    {
+        $this->moduleConfig->method('isVirtualWithdrawalAllowed')->willReturn(true);
+        $this->moduleConfig->method('getReturnPeriod')->willReturn(30);
+        $this->timezone->method('formatDateTime')->willReturn('Jan 31, 2026');
+
+        /** @var OrderEligibility&MockObject $service */
+        $service = $this->createService(['getAlreadyRequestedQty', 'getExpiredShipments', 'getCutoffDate']);
+        $service->method('getAlreadyRequestedQty')->willReturn([]);
+        $service->method('getExpiredShipments')->willReturn([]);
+        $service->method('getCutoffDate')->willReturn('2026-02-01 10:00:00');
+
+        $result = $service->getEligibleItems($this->createVirtualOrderWithFlaglessConfigurable('2026-01-01 10:00:00'));
+
+        $this->assertCount(1, $result);
+        $this->assertFalse($result[0]['is_eligible']);
+        $this->assertStringContainsString('Jan 31, 2026', $result[0]['disabled_reason']);
+    }
+
+    public function testGetEligibleItemsFlaglessConfigurableOnMixedOrderStaysPhysical(): void
+    {
+        $this->moduleConfig->method('isVirtualWithdrawalAllowed')->willReturn(false);
+        $this->moduleConfig->method('getReturnPeriod')->willReturn(0);
+
+        $order = $this->createOrder(items: [
+            $this->createOrderItem(parentItemId: null, productType: 'configurable', itemId: 10, qtyOrdered: 1, isVirtualFlagMissing: true),
+        ], createdAt: '2026-01-01 10:00:00', isVirtual: 0);
+
+        /** @var OrderEligibility&MockObject $service */
+        $service = $this->createService(['getAlreadyRequestedQty']);
+        $service->method('getAlreadyRequestedQty')->willReturn([]);
+
+        $this->assertSame([10], array_column($service->getEligibleItems($order), 'order_item_id'));
+    }
+
+    #[DataProvider('fractionalRefundProvider')]
+    public function testGetEligibleItemsVirtualItemSubtractsFractionalRefundBeforeWholeUnits(
+        float $qtyOrdered,
+        float $qtyRefunded,
+        ?int $expectedAvailable
+    ): void {
+        $this->moduleConfig->method('isVirtualWithdrawalAllowed')->willReturn(true);
+        $this->moduleConfig->method('getReturnPeriod')->willReturn(0);
+
+        $order = $this->createOrder(items: [
+            $this->createOrderItem(parentItemId: null, productType: 'virtual', itemId: 10, qtyOrdered: $qtyOrdered, qtyRefunded: $qtyRefunded),
+        ], createdAt: '2026-01-01 10:00:00');
+
+        /** @var OrderEligibility&MockObject $service */
+        $service = $this->createService(['getAlreadyRequestedQty']);
+        $service->method('getAlreadyRequestedQty')->willReturn([]);
+
+        $this->assertSame($expectedAvailable, $service->getEligibleItems($order)[0]['qty_available'] ?? null);
+    }
+
+    public static function fractionalRefundProvider(): array
+    {
+        return [
+            '1 ordered, 0.5 refunded: no whole unit' => [1.0, 0.5, null],
+            '1.5 ordered, 0.5 refunded: one unit' => [1.5, 0.5, 1],
+        ];
+    }
+
+    public function testGetEligibleItemsPhysicalItemSubtractsFractionalRefundBeforeWholeUnits(): void
+    {
+        $this->moduleConfig->method('getReturnPeriod')->willReturn(0);
+
+        $order = $this->createOrder(items: [
+            $this->createOrderItem(parentItemId: null, productType: 'simple', itemId: 10, qtyOrdered: 2, qtyRefunded: 0.5),
+        ], createdAt: '2026-01-01 10:00:00');
+
+        /** @var OrderEligibility&MockObject $service */
+        $service = $this->createService(['getAlreadyRequestedQty']);
+        $service->method('getAlreadyRequestedQty')->willReturn([]);
+
+        $this->assertSame(1, $service->getEligibleItems($order)[0]['qty_available']);
+    }
+
     public function testIsOrderEligibleWithOnlyVirtualItemsWhenAllowed(): void
     {
         $this->moduleConfig->method('isEnabled')->willReturn(true);
@@ -1445,7 +1570,7 @@ class OrderEligibilityTest extends TestCase
         $this->assertSame([
             ['soi.order_id = main_table.entity_id', null],
             ['soi.parent_item_id IS NULL', null],
-            ['COALESCE(soi.is_virtual, soi.product_type IN (?), 0) = 0', ['virtual', 'downloadable']],
+            ['COALESCE(soi.is_virtual, NULLIF(main_table.is_virtual, 0), soi.product_type IN (?), 0) = 0', ['virtual', 'downloadable']],
             ['soi.qty_ordered - soi.qty_canceled - soi.qty_refunded > soi.qty_shipped', null],
         ], $unshippedCalls['where']);
 
@@ -1489,14 +1614,14 @@ class OrderEligibilityTest extends TestCase
         $service->getCustomerEligibleOrders(42, 1);
 
         $this->assertContains(
-            ['COALESCE(soi.is_virtual, soi.product_type IN (?), 0) = 0', ['virtual', 'downloadable']],
+            ['COALESCE(soi.is_virtual, NULLIF(main_table.is_virtual, 0), soi.product_type IN (?), 0) = 0', ['virtual', 'downloadable']],
             $unshippedCalls['where']
         );
         $this->assertSame(['svi' => 'sales_order_item'], $virtualCalls['from'][0][0]);
         $this->assertSame([
             ['svi.order_id = main_table.entity_id', null],
             ['svi.parent_item_id IS NULL', null],
-            ['COALESCE(svi.is_virtual, svi.product_type IN (?), 0) = 1', ['virtual', 'downloadable']],
+            ['COALESCE(svi.is_virtual, NULLIF(main_table.is_virtual, 0), svi.product_type IN (?), 0) = 1', ['virtual', 'downloadable']],
             ['svi.qty_ordered - svi.qty_canceled - svi.qty_refunded > 0', null],
             ['main_table.created_at >= ?', '2026-01-01 00:00:00'],
         ], $virtualCalls['where']);

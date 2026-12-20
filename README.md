@@ -211,7 +211,7 @@ An order is eligible for a return request if **all** of these conditions are met
 
 1. **RMA enabled** — the module is enabled for the order's website (`isEnabled()`)
 2. **Allowed status** — the order status is among those configured in "Allowed Order Statuses"
-3. **Available items** — the order has at least one item with remaining returnable quantity (qty ordered − qty canceled − qty already requested in other RMAs > 0) that is still within the return period (see below). Child items of configurable/bundle products are excluded (the parent item is the returnable line); virtual items (the order item's `is_virtual` flag, or the product type `virtual`/`downloadable` when the flag is missing) are excluded unless "Allow Withdrawal of Virtual and Downloadable Items" is enabled
+3. **Available items** — the order has at least one item with remaining returnable quantity (qty ordered − qty canceled − qty already requested in other RMAs > 0) that is still within the return period (see below). Child items of configurable/bundle products are excluded (the parent item is the returnable line); virtual items (the order item's `is_virtual` flag, or, when the flag is missing, a virtual order or the product type `virtual`/`downloadable`) are excluded unless "Allow Withdrawal of Virtual and Downloadable Items" is enabled
 
 ### Return period
 
@@ -235,7 +235,7 @@ Items whose returnable quantity is `0` because of the return period are still re
 
 ### Virtual and downloadable items
 
-A line is virtual when its order item has `is_virtual = 1`: virtual and downloadable products, and configurable or bundle lines whose selected product or options have no physical part. Magento multishipping saves order items without the flag; for those, the product type decides. By default these lines cannot be returned. With **Allow Withdrawal of Virtual and Downloadable Items** enabled they are treated like the other items, except for the start of the return period:
+A line is virtual when its order item has `is_virtual = 1`: virtual and downloadable products, and configurable or bundle lines whose selected product or options have no physical part. Magento multishipping saves order items without the flag; for those, a virtual order makes every line virtual, otherwise the product type decides. By default these lines cannot be returned. With **Allow Withdrawal of Virtual and Downloadable Items** enabled they are treated like the other items, except for the start of the return period:
 
 - They are never shipped, so the period counts from the **order date** (`sales_order.created_at`), the date the distance contract is concluded. For digital content and services the EU withdrawal period starts on that day (Directive 2011/83/EU, art. 9(2))
 - Returnable quantity: `min(qty ordered − qty canceled − qty already requested, qty ordered − qty canceled − qty refunded)`
